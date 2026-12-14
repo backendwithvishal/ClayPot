@@ -14,15 +14,21 @@ import plc
 from plc_ads import pyads
 import web_service as ws
 
-sys.path.append(os.path.join(os.path.dirname(__file__), "..", "telegram"))
+_TELEGRAM_DIR = os.path.join(os.path.dirname(__file__), "..", "telegram")
+if os.path.isdir(_TELEGRAM_DIR) and _TELEGRAM_DIR not in sys.path:
+    sys.path.append(_TELEGRAM_DIR)
+
 try:
-    print("will try to import telegram")
     telegram_send_message = importlib.import_module("telegram_send_message")
-    print("telegram imported and connected")
+    print("✅ Telegram module loaded")
+except ModuleNotFoundError as e:
+    if e.name == "telegram_send_message":
+        print("ℹ️ Optional 'telegram_send_message' module not found; Telegram alerts disabled.")
+    else:
+        print(f"⚠️ Telegram module dependency missing ({e}); Telegram alerts disabled.")
+    telegram_send_message = None
 except Exception as e:
-    print("Telegram Exception:")
-    print(e)
-    print("telegram exception ended")
+    print(f"⚠️ Failed to initialize Telegram module ({e}); Telegram alerts disabled.")
     telegram_send_message = None
 
 

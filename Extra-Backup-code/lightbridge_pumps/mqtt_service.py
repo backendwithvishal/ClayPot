@@ -10,7 +10,7 @@ _loop_started = False
 
 
 def _is_mock_mqtt():
-    return os.environ.get("LIGHTBRIDGE_MOCK_MQTT") == "1"
+    return os.environ.get("LIGHTBRIDGE_MOCK_MQTT") == "1" or getattr(gvl, "LOCAL_DEV_DRY_RUN", False)
 
 
 def _normalize_broker_host(server_url):

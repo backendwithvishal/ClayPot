@@ -15,12 +15,14 @@ print("-->", gvl.controller_port)
 
 def check_controller_availability():
     """Verify all configured Lightbridge PLC controllers are reachable without leaking ADS handles."""
-    if not PYADS_AVAILABLE and os.environ.get("LIGHTBRIDGE_MOCK_PLC") != "1":
+    if not PYADS_AVAILABLE and os.environ.get("LIGHTBRIDGE_MOCK_PLC") != "1" and not gvl.LOCAL_DEV_DRY_RUN:
         raise RuntimeError(
             "Beckhoff TwinCAT ADS ('TcAdsDll.dll') is not available on this machine "
             f"(original error: {PYADS_IMPORT_ERROR}). Install TwinCAT ADS for live PLC access, "
             "or set LIGHTBRIDGE_MOCK_PLC=1 to simulate PLC reads locally."
         )
+    if gvl.LOCAL_DEV_DRY_RUN or os.environ.get("LIGHTBRIDGE_MOCK_PLC") == "1":
+        print("⚠️ PLC check running in MOCK/DRY-RUN mode (no live TwinCAT ADS connection).")
     is_controller_available = False
     while not is_controller_available:
         print(
@@ -35,7 +37,7 @@ def check_controller_availability():
                     conn = pyads.Connection(controller["controller_net_id"], gvl.controller_port)
                     conn.open()
                     available = bool(conn.read_by_name("GVL.controller_available", pyads.PLCTYPE_BOOL))
-                    print(available)
+                    print(f"{controller['controller_net_id']} available={available}")
                     if not available:
                         all_available = False
                 finally:

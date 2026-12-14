@@ -9,6 +9,8 @@ from mysql.connector import Error
 def _sanitize_conn_params(params):
     """Return a copy of MySQL connection kwargs with a safe connection timeout."""
     cleaned = {k: v for k, v in dict(params).items() if k != "enabled"}
+    if "port" in cleaned and cleaned["port"] is not None:
+        cleaned["port"] = int(cleaned["port"])
     cleaned.setdefault("connection_timeout", 10)
     return cleaned
 
@@ -16,7 +18,7 @@ def _sanitize_conn_params(params):
 db_config = gvl.config
 
 # Cloud database connection parameters
-cloud_conn_params = _sanitize_conn_params(db_config["database"])
+cloud_conn_params = _sanitize_conn_params(db_config.get("database") or {})
 
 # Local DB disabled for cloud deployment (no local MySQL on cloud/edge)
 # local_conn_params = _sanitize_conn_params(
@@ -38,7 +40,6 @@ _cloud_connection = None
 # _local_connection = None
 
 print("✅ Database configuration loaded successfully")
-print("database connected")
 
 
 def _safe_rollback(conn):
@@ -116,6 +117,7 @@ def get_cloud_connection():
 
     try:
         _cloud_connection = connect_with_retry(**cloud_conn_params)
+        print("✅ Cloud database connected")
         return _cloud_connection
     except Exception as e:
         print(f"❌ Failed to get cloud connection: {e}")

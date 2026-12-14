@@ -459,19 +459,52 @@ class TestLightbridgePumps(unittest.TestCase):
                 mqtt_service.disconnect()
 
             with patch.object(gvl, "_resolve_config_path", return_value=None):
-                with patch.dict(os.environ, {}, clear=False):
+                with patch.object(gvl, "PYADS_AVAILABLE", True), patch.dict(os.environ, {}, clear=False):
                     os.environ.pop("LIGHTBRIDGE_MOCK_PLC", None)
                     os.environ.pop("LIGHTBRIDGE_MOCK_MQTT", None)
                     with self.assertRaises(FileNotFoundError):
                         gvl._load_config()
 
-                with patch.dict(os.environ, {"LIGHTBRIDGE_MOCK_PLC": "1", "LIGHTBRIDGE_MOCK_MQTT": "1"}):
-                    path, loaded = gvl._load_config()
-                    self.assertIsNone(path)
-                    self.assertIn("mqtt", loaded)
-                    self.assertIn("database", loaded)
+                with patch.object(gvl, "PYADS_AVAILABLE", False), patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("LIGHTBRIDGE_MOCK_PLC", None)
+                    os.environ.pop("LIGHTBRIDGE_MOCK_MQTT", None)
+                    old_dry = gvl.LOCAL_DEV_DRY_RUN
+                    try:
+                        path, loaded = gvl._load_config()
+                        self.assertIsNone(path)
+                        self.assertTrue(gvl.LOCAL_DEV_DRY_RUN)
+                        self.assertIn("mqtt", loaded)
+                        self.assertIn("database", loaded)
+                    finally:
+                        gvl.LOCAL_DEV_DRY_RUN = old_dry
+                        gvl.pyads._mock_enabled = False
         finally:
             gvl.config = orig_cfg
+
+    def test_validate_config_rejects_missing_required_and_sanitizes_db_port(self):
+        orig_cfg = copy.deepcopy(gvl.config)
+        try:
+            gvl.config["database"]["host"] = ""
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("LIGHTBRIDGE_MOCK_MQTT", None)
+                with self.assertRaises(ValueError):
+                    gvl.validate_config()
+        finally:
+            gvl.config = orig_cfg
+
+        sanitized = db._sanitize_conn_params({"host": "rds.local", "port": "3306", "enabled": True})
+        self.assertEqual(sanitized["port"], 3306)
+        self.assertNotIn("enabled", sanitized)
+        self.assertEqual(sanitized["connection_timeout"], 10)
+
+    def test_register_twincat_dll_dirs_handles_missing_and_existing(self):
+        import plc_ads
+
+        with patch.object(plc_ads.os, "name", "nt"), patch.object(
+            plc_ads.os.path, "isdir", side_effect=lambda p: p == r"C:\TwinCAT\Common64"
+        ), patch.object(plc_ads.os, "add_dll_directory", create=True) as add_dir_mock:
+            plc_ads._register_twincat_dll_dirs()
+        add_dir_mock.assert_called_once_with(r"C:\TwinCAT\Common64")
 
 
 def tearDownModule():

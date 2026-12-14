@@ -1,6 +1,8 @@
 import json
 import os
-from plc_ads import pyads
+from plc_ads import PYADS_AVAILABLE, pyads
+
+LOCAL_DEV_DRY_RUN = False
 
 
 client_id = 15
@@ -48,14 +50,23 @@ def _resolve_config_path():
 
 
 def _load_config():
+    global LOCAL_DEV_DRY_RUN
     cfg_path = _resolve_config_path()
     if cfg_path is not None:
+        LOCAL_DEV_DRY_RUN = False
         with open(cfg_path, "r", encoding="utf-8") as file:
             return cfg_path, json.load(file)
 
-    if os.environ.get("LIGHTBRIDGE_MOCK_PLC") == "1" and os.environ.get("LIGHTBRIDGE_MOCK_MQTT") == "1":
+    if (
+        os.environ.get("LIGHTBRIDGE_MOCK_PLC") == "1"
+        and os.environ.get("LIGHTBRIDGE_MOCK_MQTT") == "1"
+    ) or not PYADS_AVAILABLE:
+        LOCAL_DEV_DRY_RUN = True
+        pyads._mock_enabled = True
+        print("⚠️ No config.json or TwinCAT ADS DLL found; running in LOCAL DEV DRY-RUN mode.")
         return None, {"mqtt": {}, "database": {}}
 
+    LOCAL_DEV_DRY_RUN = False
     parent_cfg = os.path.join(PARENT_DIR, "config.json")
     local_cfg = os.path.join(PROJECT_DIR, "config.json")
     raise FileNotFoundError(
@@ -70,7 +81,10 @@ CONFIG_JSON_PATH, config = _load_config()
 
 def validate_config():
     """Fail fast on startup if config still contains template placeholder values."""
-    if os.environ.get("LIGHTBRIDGE_MOCK_PLC") == "1" and os.environ.get("LIGHTBRIDGE_MOCK_MQTT") == "1":
+    if LOCAL_DEV_DRY_RUN or (
+        os.environ.get("LIGHTBRIDGE_MOCK_PLC") == "1"
+        and os.environ.get("LIGHTBRIDGE_MOCK_MQTT") == "1"
+    ):
         return
 
     placeholders = {
@@ -82,13 +96,25 @@ def validate_config():
         "your-db-password",
     }
     bad_fields = []
-    for section in ("mqtt", "database"):
-        for key, value in (config.get(section) or {}).items():
+    required_fields = {
+        "mqtt": ("server_url",),
+        "database": ("host", "user", "database"),
+    }
+    for section, required_keys in required_fields.items():
+        section_cfg = config.get(section)
+        if not isinstance(section_cfg, dict):
+            bad_fields.append(section)
+            continue
+        for req_key in required_keys:
+            val = section_cfg.get(req_key)
+            if not isinstance(val, str) or not val.strip():
+                bad_fields.append(f"{section}.{req_key}")
+        for key, value in section_cfg.items():
             if isinstance(value, str) and value.strip() in placeholders:
                 bad_fields.append(f"{section}.{key}")
     if bad_fields:
         raise ValueError(
-            "config.json still contains template placeholder values for: "
+            "config.json has missing or placeholder values for: "
             + ", ".join(bad_fields)
             + ". Replace them with real credentials (from C:\\claypot\\edge\\config.json) before starting."
         )
@@ -98,7 +124,7 @@ def validate_config():
 # MQTT CONFIGURATION
 # ============================================================
 
-mqtt_broker_details = config["mqtt"]
+mqtt_broker_details = config.get("mqtt") or {}
 
 print("✅ MQTT configuration loaded successfully")
 
