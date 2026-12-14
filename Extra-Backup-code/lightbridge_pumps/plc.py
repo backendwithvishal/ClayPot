@@ -1,7 +1,8 @@
 from contextlib import suppress
+import os
 import time
 import gvl
-import pyads
+from plc_ads import PYADS_AVAILABLE, PYADS_IMPORT_ERROR, pyads
 
 for allcontroller in gvl.parameter_list[0]["controllers"]:
     print("##", allcontroller["controller_net_id"])
@@ -14,6 +15,12 @@ print("-->", gvl.controller_port)
 
 def check_controller_availability():
     """Verify all configured Lightbridge PLC controllers are reachable without leaking ADS handles."""
+    if not PYADS_AVAILABLE and os.environ.get("LIGHTBRIDGE_MOCK_PLC") != "1":
+        raise RuntimeError(
+            "Beckhoff TwinCAT ADS ('TcAdsDll.dll') is not available on this machine "
+            f"(original error: {PYADS_IMPORT_ERROR}). Install TwinCAT ADS for live PLC access, "
+            "or set LIGHTBRIDGE_MOCK_PLC=1 to simulate PLC reads locally."
+        )
     is_controller_available = False
     while not is_controller_available:
         print(

@@ -1,6 +1,6 @@
 import json
-import pyads
 import os
+from plc_ads import pyads
 
 
 client_id = 15

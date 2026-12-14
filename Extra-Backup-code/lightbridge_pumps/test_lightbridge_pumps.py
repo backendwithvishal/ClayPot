@@ -463,6 +463,22 @@ class TestLightbridgePumps(unittest.TestCase):
         with patch.object(db, "get_cloud_connection", return_value=None):
             self.assertFalse(db.insert_pump_trip_alert("Hydrant Main Pump has started", 1))
 
+    def test_plc_ads_mock_and_unavailable_error(self):
+        import plc_ads
+
+        fallback = plc_ads._FallbackPyADS()
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LIGHTBRIDGE_MOCK_PLC", None)
+            with self.assertRaises(RuntimeError):
+                fallback.Connection("192.168.20.60.1.1", 851)
+
+        with patch.dict(os.environ, {"LIGHTBRIDGE_MOCK_PLC": "1"}):
+            conn = fallback.Connection("192.168.20.60.1.1", 851)
+            conn.open()
+            self.assertTrue(conn.read_by_name("GVL.controller_available", fallback.PLCTYPE_BOOL))
+            self.assertFalse(conn.read_by_name("GVL.domesticPump1RunStatus", fallback.PLCTYPE_BOOL))
+            conn.close()
+
 
 def tearDownModule():
     try:

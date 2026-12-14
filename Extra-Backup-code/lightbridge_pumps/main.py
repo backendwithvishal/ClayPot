@@ -11,7 +11,7 @@ import database as db
 import gvl
 import mqtt_service as mqtt
 import plc
-import pyads
+from plc_ads import pyads
 import web_service as ws
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "telegram"))
