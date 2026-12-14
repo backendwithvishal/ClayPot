@@ -237,9 +237,10 @@ def _process_one_cycle(current_time=None):
 
         if dt.minute == 0:
             if not dbWritten:
-                db.transfer_and_delete_data(
-                    db.local_conn_params, db.cloud_conn_params, db.local_table, db.cloud_table
-                )
+                # Local DB disabled for cloud deployment
+                # db.transfer_and_delete_data(
+                #     db.local_conn_params, db.cloud_conn_params, db.local_table, db.cloud_table
+                # )
                 if mqtt_obj["items"]:
                     db.insert_pump_records_batch(mqtt_obj["items"])
                 dbWritten = True

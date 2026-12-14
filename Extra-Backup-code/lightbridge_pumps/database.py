@@ -18,23 +18,24 @@ db_config = gvl.config
 # Cloud database connection parameters
 cloud_conn_params = _sanitize_conn_params(db_config["database"])
 
-local_conn_params = _sanitize_conn_params(
-    db_config.get("local_database")
-    or {
-        "host": "localhost",
-        "user": "root",
-        "password": "root",
-        "database": "lightbridge_db",
-    }
-)
+# Local DB disabled for cloud deployment (no local MySQL on cloud/edge)
+# local_conn_params = _sanitize_conn_params(
+#     db_config.get("local_database")
+#     or {
+#         "host": "localhost",
+#         "user": "root",
+#         "password": "root",
+#         "database": "lightbridge_db",
+#     }
+# )
 
 # Table names
-local_table = "local_lightbridge_water_pumps"
+# local_table = "local_lightbridge_water_pumps"
 cloud_table = "lightbridge_water_pumps"
 alerts_table = "lightbridge_alerts"
 
 _cloud_connection = None
-_local_connection = None
+# _local_connection = None
 
 print("✅ Database configuration loaded successfully")
 print("database connected")
@@ -122,33 +123,33 @@ def get_cloud_connection():
         return None
 
 
-def get_local_connection():
-    """Get or create a reusable local MySQL connection."""
-    global _local_connection
-    if _is_connection_alive(_local_connection):
-        return _local_connection
-
-    _safe_close_connection(_local_connection)
-    _local_connection = None
-
-    try:
-        _local_connection = mysql.connector.connect(**local_conn_params)
-        return _local_connection
-    except Exception as e:
-        print(f"❌ Failed to get local connection: {e}")
-        _local_connection = None
-        return None
+# def get_local_connection():
+#     """Get or create a reusable local MySQL connection."""
+#     global _local_connection
+#     if _is_connection_alive(_local_connection):
+#         return _local_connection
+#
+#     _safe_close_connection(_local_connection)
+#     _local_connection = None
+#
+#     try:
+#         _local_connection = mysql.connector.connect(**local_conn_params)
+#         return _local_connection
+#     except Exception as e:
+#         print(f"❌ Failed to get local connection: {e}")
+#         _local_connection = None
+#         return None
 
 
 def close_connections():
-    """Close cached cloud and local database connections."""
-    global _cloud_connection, _local_connection
+    """Close cached cloud database connection."""
+    global _cloud_connection  # , _local_connection
 
     cloud_conn, _cloud_connection = _cloud_connection, None
-    local_conn, _local_connection = _local_connection, None
+    # local_conn, _local_connection = _local_connection, None
 
     _safe_close_connection(cloud_conn, "cloud")
-    _safe_close_connection(local_conn, "local")
+    # _safe_close_connection(local_conn, "local")
 
 
 def _extract_pump_row(data, timestamp):
@@ -216,94 +217,94 @@ def insert_record(data):
             _safe_close_connection(mydb)
             if mydb is _cloud_connection:
                 _cloud_connection = None
-        local_insert_record(data)
+        # local_insert_record(data)  # Local DB disabled for cloud deployment
         return False
     finally:
         _safe_close_cursor(mycursor)
 
 
-def local_insert_record(data):
-    """Buffer one pump status record into local MySQL when cloud DB insert fails."""
-    global _local_connection
-    print("data inserting in local db=-=-=-==-=")
-    mydb = None
-    mycursor = None
-    try:
-        mydb = get_local_connection()
-        if mydb is None:
-            raise ConnectionError("Local database unavailable")
-
-        mycursor = mydb.cursor()
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        sql = (
-            f"INSERT INTO {local_table} "
-            "(pump_id,pump_name,run_status,trip_status,dt,DP_status,actual_status) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s)"
-        )
-        val = _extract_pump_row(data, timestamp)
-        mycursor.execute(sql, val)
-        mydb.commit()
-        print(mycursor.rowcount, "record inserted locally.")
-        return True
-    except Exception as e:
-        print(f"Error while inserting data to the local database: {e}")
-        _safe_rollback(mydb)
-        if not _is_connection_alive(mydb):
-            _safe_close_connection(mydb)
-            if mydb is _local_connection:
-                _local_connection = None
-        return False
-    finally:
-        _safe_close_cursor(mycursor)
-
-
-def insert_pump_batch_to_local(pump_list):
-    """Insert a batch of pump records into the local buffering table."""
-    global _local_connection
-    if not pump_list:
-        return True
-    mydb = None
-    mycursor = None
-    try:
-        mydb = get_local_connection()
-        if mydb is None:
-            raise ConnectionError("Local database unavailable")
-
-        mycursor = mydb.cursor()
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        sql = (
-            f"INSERT INTO {local_table} "
-            "(pump_id,pump_name,run_status,trip_status,dt,DP_status,actual_status) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s)"
-        )
-        values = []
-        for pump in pump_list:
-            try:
-                values.append(_extract_pump_row(pump, timestamp))
-            except ValueError as err:
-                print(f"⚠️ Skipping invalid local pump record: {err}")
-
-        if not values:
-            return False
-
-        mycursor.executemany(sql, values)
-        mydb.commit()
-        print(f"{mycursor.rowcount} records inserted locally.")
-        return True
-    except Exception as e:
-        print(f"Error while batch inserting data to the local database: {e}")
-        _safe_rollback(mydb)
-        if not _is_connection_alive(mydb):
-            _safe_close_connection(mydb)
-            if mydb is _local_connection:
-                _local_connection = None
-        return False
-    finally:
-        _safe_close_cursor(mycursor)
+# def local_insert_record(data):
+#     """Buffer one pump status record into local MySQL when cloud DB insert fails."""
+#     global _local_connection
+#     print("data inserting in local db=-=-=-==-=")
+#     mydb = None
+#     mycursor = None
+#     try:
+#         mydb = get_local_connection()
+#         if mydb is None:
+#             raise ConnectionError("Local database unavailable")
+#
+#         mycursor = mydb.cursor()
+#         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+#         sql = (
+#             f"INSERT INTO {local_table} "
+#             "(pump_id,pump_name,run_status,trip_status,dt,DP_status,actual_status) "
+#             "VALUES (%s,%s,%s,%s,%s,%s,%s)"
+#         )
+#         val = _extract_pump_row(data, timestamp)
+#         mycursor.execute(sql, val)
+#         mydb.commit()
+#         print(mycursor.rowcount, "record inserted locally.")
+#         return True
+#     except Exception as e:
+#         print(f"Error while inserting data to the local database: {e}")
+#         _safe_rollback(mydb)
+#         if not _is_connection_alive(mydb):
+#             _safe_close_connection(mydb)
+#             if mydb is _local_connection:
+#                 _local_connection = None
+#         return False
+#     finally:
+#         _safe_close_cursor(mycursor)
+#
+#
+# def insert_pump_batch_to_local(pump_list):
+#     """Insert a batch of pump records into the local buffering table."""
+#     global _local_connection
+#     if not pump_list:
+#         return True
+#     mydb = None
+#     mycursor = None
+#     try:
+#         mydb = get_local_connection()
+#         if mydb is None:
+#             raise ConnectionError("Local database unavailable")
+#
+#         mycursor = mydb.cursor()
+#         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+#         sql = (
+#             f"INSERT INTO {local_table} "
+#             "(pump_id,pump_name,run_status,trip_status,dt,DP_status,actual_status) "
+#             "VALUES (%s,%s,%s,%s,%s,%s,%s)"
+#         )
+#         values = []
+#         for pump in pump_list:
+#             try:
+#                 values.append(_extract_pump_row(pump, timestamp))
+#             except ValueError as err:
+#                 print(f"⚠️ Skipping invalid local pump record: {err}")
+#
+#         if not values:
+#             return False
+#
+#         mycursor.executemany(sql, values)
+#         mydb.commit()
+#         print(f"{mycursor.rowcount} records inserted locally.")
+#         return True
+#     except Exception as e:
+#         print(f"Error while batch inserting data to the local database: {e}")
+#         _safe_rollback(mydb)
+#         if not _is_connection_alive(mydb):
+#             _safe_close_connection(mydb)
+#             if mydb is _local_connection:
+#                 _local_connection = None
+#         return False
+#     finally:
+#         _safe_close_cursor(mycursor)
 
 
 def insert_pump_records_batch(pump_list):
-    """Batch-insert hourly pump records into cloud DB with local fallback for failures."""
+    """Batch-insert hourly pump records into cloud DB."""
     global _cloud_connection
     if not pump_list:
         return True
@@ -313,8 +314,9 @@ def insert_pump_records_batch(pump_list):
     try:
         mydb = get_cloud_connection()
         if mydb is None:
-            print("⚠️ Cloud DB unavailable for batch insert; buffering locally.")
-            return insert_pump_batch_to_local(pump_list)
+            print("⚠️ Cloud DB unavailable for batch insert.")
+            # return insert_pump_batch_to_local(pump_list)
+            return False
 
         mycursor = mydb.cursor()
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -349,7 +351,8 @@ def insert_pump_records_batch(pump_list):
                 _cloud_connection = None
                 reconnected = get_cloud_connection()
                 if reconnected is None:
-                    return insert_pump_batch_to_local(valid_pumps)
+                    # return insert_pump_batch_to_local(valid_pumps)
+                    return False
                 mydb = reconnected
                 _safe_close_cursor(mycursor)
                 mycursor = mydb.cursor()
@@ -365,13 +368,13 @@ def insert_pump_records_batch(pump_list):
                     failed_pumps.append(pump_obj)
 
             if failed_pumps:
-                insert_pump_batch_to_local(failed_pumps)
+                # insert_pump_batch_to_local(failed_pumps)
                 return False
             return True
     except Exception as e:
         print(f"Error while batch inserting data to the cloud database: {e}")
         _safe_rollback(mydb)
-        insert_pump_batch_to_local(pump_list)
+        # insert_pump_batch_to_local(pump_list)
         return False
     finally:
         _safe_close_cursor(mycursor)
@@ -423,65 +426,65 @@ def insert_air_quality_record(data):
         _safe_close_connection(mydb)
 
 
-def transfer_and_delete_data(local_conn_params_arg, cloud_conn_params_arg, local_tbl, cloud_tbl):
-    """Transfer buffered records from local MySQL table to cloud MySQL table and clear local."""
-    close_connections()
-    local_conn = None
-    cloud_conn = None
-    local_cursor = None
-    cloud_cursor = None
-    try:
-        print("inside the transfer(((())))")
-        local_conn = mysql.connector.connect(**_sanitize_conn_params(local_conn_params_arg))
-        local_cursor = local_conn.cursor()
-
-        local_cursor.execute("SHOW TABLES LIKE %s", (local_tbl,))
-        if not local_cursor.fetchone():
-            print(f"Local table '{local_tbl}' does not exist yet.")
-            return
-
-        local_cursor.execute(f"SELECT COUNT(*) FROM {local_tbl}")
-        count_row = local_cursor.fetchone()
-        record_count = int(count_row[0]) if count_row else 0
-        print("record,===>", record_count)
-
-        if record_count == 0:
-            print("No data to transfer=====.")
-            return
-
-        local_cursor.execute(f"SELECT * FROM {local_tbl}")
-        rows = local_cursor.fetchall()
-        description = local_cursor.description
-        if not description:
-            print("No column metadata returned from local table.")
-            return
-
-        cloud_conn = connect_with_retry(**cloud_conn_params_arg)
-        print("cloud_conn", cloud_conn)
-        cloud_cursor = cloud_conn.cursor()
-
-        column_names = [col[0] for col in description if col[0] != "id"]
-        keep_indices = [i for i, col in enumerate(description) if col[0] != "id"]
-        columns = ", ".join(column_names)
-        placeholders = ", ".join(["%s"] * len(column_names))
-
-        sql_insert_query = f"INSERT INTO {cloud_tbl} ({columns}) VALUES ({placeholders})"
-        filtered_rows = [tuple(row[i] for i in keep_indices) for row in rows]
-        cloud_cursor.executemany(sql_insert_query, filtered_rows)
-        cloud_conn.commit()
-        print(f"{cloud_cursor.rowcount} records inserted into cloud database.")
-
-        local_cursor.execute(f"DELETE FROM {local_tbl}")
-        local_conn.commit()
-        print(f"All records deleted from local table '{local_tbl}'.")
-    except Exception as error:
-        print("Error:", error)
-        _safe_rollback(cloud_conn)
-    finally:
-        _safe_close_cursor(local_cursor)
-        _safe_close_connection(local_conn)
-        _safe_close_cursor(cloud_cursor)
-        _safe_close_connection(cloud_conn)
+# def transfer_and_delete_data(local_conn_params_arg, cloud_conn_params_arg, local_tbl, cloud_tbl):
+#     """Transfer buffered records from local MySQL table to cloud MySQL table and clear local."""
+#     close_connections()
+#     local_conn = None
+#     cloud_conn = None
+#     local_cursor = None
+#     cloud_cursor = None
+#     try:
+#         print("inside the transfer(((())))")
+#         local_conn = mysql.connector.connect(**_sanitize_conn_params(local_conn_params_arg))
+#         local_cursor = local_conn.cursor()
+#
+#         local_cursor.execute("SHOW TABLES LIKE %s", (local_tbl,))
+#         if not local_cursor.fetchone():
+#             print(f"Local table '{local_tbl}' does not exist yet.")
+#             return
+#
+#         local_cursor.execute(f"SELECT COUNT(*) FROM {local_tbl}")
+#         count_row = local_cursor.fetchone()
+#         record_count = int(count_row[0]) if count_row else 0
+#         print("record,===>", record_count)
+#
+#         if record_count == 0:
+#             print("No data to transfer=====.")
+#             return
+#
+#         local_cursor.execute(f"SELECT * FROM {local_tbl}")
+#         rows = local_cursor.fetchall()
+#         description = local_cursor.description
+#         if not description:
+#             print("No column metadata returned from local table.")
+#             return
+#
+#         cloud_conn = connect_with_retry(**cloud_conn_params_arg)
+#         print("cloud_conn", cloud_conn)
+#         cloud_cursor = cloud_conn.cursor()
+#
+#         column_names = [col[0] for col in description if col[0] != "id"]
+#         keep_indices = [i for i, col in enumerate(description) if col[0] != "id"]
+#         columns = ", ".join(column_names)
+#         placeholders = ", ".join(["%s"] * len(column_names))
+#
+#         sql_insert_query = f"INSERT INTO {cloud_tbl} ({columns}) VALUES ({placeholders})"
+#         filtered_rows = [tuple(row[i] for i in keep_indices) for row in rows]
+#         cloud_cursor.executemany(sql_insert_query, filtered_rows)
+#         cloud_conn.commit()
+#         print(f"{cloud_cursor.rowcount} records inserted into cloud database.")
+#
+#         local_cursor.execute(f"DELETE FROM {local_tbl}")
+#         local_conn.commit()
+#         print(f"All records deleted from local table '{local_tbl}'.")
+#     except Exception as error:
+#         print("Error:", error)
+#         _safe_rollback(cloud_conn)
+#     finally:
+#         _safe_close_cursor(local_cursor)
+#         _safe_close_connection(local_conn)
+#         _safe_close_cursor(cloud_cursor)
+#         _safe_close_connection(cloud_conn)
 
 
 def insert_pump_trip_alert(msg, level):

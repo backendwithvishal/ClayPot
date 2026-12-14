@@ -147,14 +147,12 @@ class TestLightbridgePumps(unittest.TestCase):
         gvl.sendMqttData = False
         main.dbWritten = False
         db._cloud_connection = None
-        db._local_connection = None
 
     def tearDown(self):
         gvl.parameter_list = self._orig_params
         db._cloud_connection = None
-        db._local_connection = None
 
-    def test_insert_record_and_local_fallback_for_booster_pumps(self):
+    def test_insert_record_for_booster_pumps_and_cloud_failure(self):
         booster_payload = {
             "id": "boosterPump1",
             "name": "Booster Pump 1",
@@ -172,25 +170,17 @@ class TestLightbridgePumps(unittest.TestCase):
         self.assertEqual(params[0], "boosterPump1")
         self.assertEqual(params[5], False)  # DP_status defaults to False for booster pumps
 
-        # When cloud connect fails, insert_record must NOT hit UnboundLocalError and must buffer locally
+        # When cloud connect fails, insert_record must NOT hit UnboundLocalError or attempt local DB
         db._cloud_connection = None
-        local_conn = FakeConn()
         with patch.object(
             db.mysql.connector,
             "connect",
-            side_effect=[db.Error("1040 too many connections"), db.Error("1040"), db.Error("1040"), local_conn],
-        ), patch.object(db.time, "sleep"):
+            side_effect=[db.Error("1040 too many connections"), db.Error("1040"), db.Error("1040")],
+        ) as connect_mock, patch.object(db.time, "sleep"):
             self.assertFalse(db.insert_record(booster_payload))
-        self.assertTrue(local_conn.committed)
-        self.assertTrue(local_conn.cursor_obj.closed)
-        self.assertIn("local_lightbridge_water_pumps", local_conn.cursor_obj.executed[0][0])
+        self.assertEqual(connect_mock.call_count, 3)
 
-        # When both cloud and local DB fail, local_insert_record must not raise UnboundLocalError
-        db._local_connection = None
-        with patch.object(db.mysql.connector, "connect", side_effect=db.Error("local down")):
-            self.assertFalse(db.local_insert_record(booster_payload))
-
-    def test_batch_insert_and_transfer_cleanup(self):
+    def test_batch_insert_cloud_only(self):
         items = [
             {
                 "item_id": "domesticPump1",
@@ -211,33 +201,8 @@ class TestLightbridgePumps(unittest.TestCase):
         self.assertEqual(len(batch_rows), 2)
         self.assertEqual(batch_rows[1][5], False)
 
-        # Transfer local -> cloud deletes local only after cloud commit, and closes both connections
-        local_conn = FakeConn()
-        local_conn.cursor_obj.fetchone_results = [("local_lightbridge_water_pumps",), (1,)]
-        local_conn.cursor_obj.description = [
-            ("id",),
-            ("pump_id",),
-            ("pump_name",),
-            ("run_status",),
-            ("trip_status",),
-            ("dt",),
-            ("DP_status",),
-            ("actual_status",),
-        ]
-        local_conn.cursor_obj.rows = [
-            (1, "domesticPump1", "Domestic Pump 1", 1, 0, "2026-12-14 10:00:00", 1, 1)
-        ]
-        cloud_xfer_conn = FakeConn()
-
-        with patch.object(db.mysql.connector, "connect", side_effect=[local_conn, cloud_xfer_conn]):
-            db.transfer_and_delete_data(
-                db.local_conn_params, db.cloud_conn_params, db.local_table, db.cloud_table
-            )
-        self.assertTrue(cloud_xfer_conn.committed)
-        self.assertTrue(local_conn.committed)
-        self.assertTrue(local_conn.closed)
-        self.assertTrue(cloud_xfer_conn.closed)
-        self.assertTrue(any("DELETE FROM local_lightbridge_water_pumps" in s for s, _ in local_conn.cursor_obj.executed))
+        with patch.object(db, "get_cloud_connection", return_value=None):
+            self.assertFalse(db.insert_pump_records_batch(items))
 
     def test_plc_check_closes_connections_and_checks_all_controllers(self):
         opened_conns = []
@@ -333,13 +298,12 @@ class TestLightbridgePumps(unittest.TestCase):
                 pass
 
         with patch.object(main.pyads, "Connection", side_effect=FakeHourlyADS), patch.object(
-            main.db, "transfer_and_delete_data"
-        ) as xfer_mock, patch.object(main.db, "insert_pump_records_batch") as batch_mock, patch.object(
+            main.db, "insert_pump_records_batch"
+        ) as batch_mock, patch.object(
             main.db, "close_connections"
         ) as close_mock:
             main._process_one_cycle(datetime(2026, 12, 14, 11, 0, 5))
             main._process_one_cycle(datetime(2026, 12, 14, 11, 0, 6))
-            xfer_mock.assert_called_once()
             batch_mock.assert_called_once()
             self.assertEqual(len(batch_mock.call_args[0][0]), 12)
             close_mock.assert_called_once()
