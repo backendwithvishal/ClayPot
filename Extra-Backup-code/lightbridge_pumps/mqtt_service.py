@@ -1,3 +1,4 @@
+import os
 import ssl
 import time
 from urllib.parse import urlparse
@@ -6,6 +7,10 @@ import gvl
 
 _tls_configured = False
 _loop_started = False
+
+
+def _is_mock_mqtt():
+    return os.environ.get("LIGHTBRIDGE_MOCK_MQTT") == "1"
 
 
 def _normalize_broker_host(server_url):
@@ -69,6 +74,12 @@ mqttc.on_subscribe = on_subscribe
 
 def connect():
     global _tls_configured, _loop_started
+    if _is_mock_mqtt():
+        print("rc: 0 (mock MQTT)")
+        print("Subscribed: 1 (0,)")
+        print("subscribe")
+        return
+
     is_mqtt_connected = False
     while not is_mqtt_connected:
         try:
@@ -106,6 +117,9 @@ def subscribe(topic):
 
 
 def publish(topic, message):
+    if _is_mock_mqtt():
+        print(f"[MOCK MQTT] publish -> {topic}: {message}")
+        return None
     try:
         return mqttc.publish(topic, message)
     except Exception as exc:
@@ -116,6 +130,8 @@ def publish(topic, message):
 def disconnect():
     """Stop the MQTT network loop and disconnect cleanly during shutdown."""
     global _loop_started
+    if _is_mock_mqtt():
+        return
     try:
         if _loop_started:
             mqttc.loop_stop()

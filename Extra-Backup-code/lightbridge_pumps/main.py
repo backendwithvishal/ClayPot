@@ -271,6 +271,7 @@ def data_retrieval_repeater():
 
 
 if __name__ == "__main__":
+    gvl.validate_config()
     plc.check_controller_availability()
     mqtt.connect()
     try:

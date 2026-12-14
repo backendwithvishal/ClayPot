@@ -479,6 +479,23 @@ class TestLightbridgePumps(unittest.TestCase):
             self.assertFalse(conn.read_by_name("GVL.domesticPump1RunStatus", fallback.PLCTYPE_BOOL))
             conn.close()
 
+    def test_validate_config_rejects_placeholders(self):
+        orig_cfg = copy.deepcopy(gvl.config)
+        try:
+            gvl.config["mqtt"]["server_url"] = "your-mqtt-broker-host"
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("LIGHTBRIDGE_MOCK_MQTT", None)
+                with self.assertRaises(ValueError):
+                    gvl.validate_config()
+
+            with patch.dict(os.environ, {"LIGHTBRIDGE_MOCK_PLC": "1", "LIGHTBRIDGE_MOCK_MQTT": "1"}):
+                gvl.validate_config()
+                mqtt_service.connect()
+                mqtt_service.publish("lightbridgepumps", "{}")
+                mqtt_service.disconnect()
+        finally:
+            gvl.config = orig_cfg
+
 
 def tearDownModule():
     try:

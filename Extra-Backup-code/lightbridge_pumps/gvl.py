@@ -54,6 +54,32 @@ with open(CONFIG_JSON_PATH, "r", encoding="utf-8") as file:
     config = json.load(file)
 
 
+def validate_config():
+    """Fail fast on startup if config still contains template placeholder values."""
+    if os.environ.get("LIGHTBRIDGE_MOCK_PLC") == "1" and os.environ.get("LIGHTBRIDGE_MOCK_MQTT") == "1":
+        return
+
+    placeholders = {
+        "your-mqtt-broker-host",
+        "your-mqtt-username",
+        "your-mqtt-password",
+        "your-rds-host",
+        "your-db-user",
+        "your-db-password",
+    }
+    bad_fields = []
+    for section in ("mqtt", "database"):
+        for key, value in (config.get(section) or {}).items():
+            if isinstance(value, str) and value.strip() in placeholders:
+                bad_fields.append(f"{section}.{key}")
+    if bad_fields:
+        raise ValueError(
+            "config.json still contains template placeholder values for: "
+            + ", ".join(bad_fields)
+            + ". Replace them with real credentials (from C:\\claypot\\edge\\config.json) before starting."
+        )
+
+
 # ============================================================
 # MQTT CONFIGURATION
 # ============================================================
