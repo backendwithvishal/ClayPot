@@ -105,6 +105,8 @@ def connect_with_retry(max_retries=3, wait_time=1, **kwargs):
 def get_cloud_connection():
     """Get or create a reusable cloud MySQL connection."""
     global _cloud_connection
+    if not cloud_conn_params.get("host"):
+        return None
     if _is_connection_alive(_cloud_connection):
         return _cloud_connection
 

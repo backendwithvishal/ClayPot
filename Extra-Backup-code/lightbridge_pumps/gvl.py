@@ -29,29 +29,43 @@ PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 PARENT_DIR = os.path.dirname(PROJECT_DIR)
 
 def _resolve_config_path():
-    """Resolve config.json path from env override, parent directory, or project directory."""
+    """Resolve config.json path from env override, parent dir, project dir, or cwd."""
     env_path = os.environ.get("LIGHTBRIDGE_CONFIG_PATH")
     if env_path:
-        return env_path
+        if os.path.isfile(env_path):
+            return env_path
+        raise FileNotFoundError(f"LIGHTBRIDGE_CONFIG_PATH points to a missing file: '{env_path}'.")
+
+    for candidate in (
+        os.path.join(PARENT_DIR, "config.json"),
+        os.path.join(PROJECT_DIR, "config.json"),
+        os.path.join(os.getcwd(), "config.json"),
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+
+    return None
+
+
+def _load_config():
+    cfg_path = _resolve_config_path()
+    if cfg_path is not None:
+        with open(cfg_path, "r", encoding="utf-8") as file:
+            return cfg_path, json.load(file)
+
+    if os.environ.get("LIGHTBRIDGE_MOCK_PLC") == "1" and os.environ.get("LIGHTBRIDGE_MOCK_MQTT") == "1":
+        return None, {"mqtt": {}, "database": {}}
 
     parent_cfg = os.path.join(PARENT_DIR, "config.json")
-    if os.path.isfile(parent_cfg):
-        return parent_cfg
-
     local_cfg = os.path.join(PROJECT_DIR, "config.json")
-    if os.path.isfile(local_cfg):
-        return local_cfg
-
-    return parent_cfg
-
-
-# External config.json path
-CONFIG_JSON_PATH = _resolve_config_path()
+    raise FileNotFoundError(
+        f"config.json not found. Checked '{parent_cfg}' and '{local_cfg}'. "
+        "On the edge/cloud machine place config.json in the parent folder (C:\\claypot\\edge\\config.json), "
+        "or for local dry-run set LIGHTBRIDGE_MOCK_PLC=1 and LIGHTBRIDGE_MOCK_MQTT=1."
+    )
 
 
-# Load configuration
-with open(CONFIG_JSON_PATH, "r", encoding="utf-8") as file:
-    config = json.load(file)
+CONFIG_JSON_PATH, config = _load_config()
 
 
 def validate_config():

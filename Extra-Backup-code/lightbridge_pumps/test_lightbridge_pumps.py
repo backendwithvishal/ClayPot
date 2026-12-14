@@ -493,6 +493,19 @@ class TestLightbridgePumps(unittest.TestCase):
                 mqtt_service.connect()
                 mqtt_service.publish("lightbridgepumps", "{}")
                 mqtt_service.disconnect()
+
+            with patch.object(gvl, "_resolve_config_path", return_value=None):
+                with patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("LIGHTBRIDGE_MOCK_PLC", None)
+                    os.environ.pop("LIGHTBRIDGE_MOCK_MQTT", None)
+                    with self.assertRaises(FileNotFoundError):
+                        gvl._load_config()
+
+                with patch.dict(os.environ, {"LIGHTBRIDGE_MOCK_PLC": "1", "LIGHTBRIDGE_MOCK_MQTT": "1"}):
+                    path, loaded = gvl._load_config()
+                    self.assertIsNone(path)
+                    self.assertIn("mqtt", loaded)
+                    self.assertIn("database", loaded)
         finally:
             gvl.config = orig_cfg
 
