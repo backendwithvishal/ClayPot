@@ -506,6 +506,46 @@ class TestLightbridgePumps(unittest.TestCase):
             plc_ads._register_twincat_dll_dirs()
         add_dir_mock.assert_called_once_with(r"C:\TwinCAT\Common64")
 
+    def test_builtin_telegram_send_message_text_photo_and_unconfigured(self):
+        import telegram_send_message as tg
+
+        self.assertIsNotNone(main.telegram_send_message)
+
+        # Unconfigured token skips cleanly without raising
+        orig_cfg = copy.deepcopy(gvl.config)
+        try:
+            gvl.config.pop("telegram", None)
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("TELEGRAM_BOT_TOKEN", None)
+                self.assertFalse(tg.send_to_telegram("test msg", "missing.jpg", "-100123"))
+
+            # Configured token + missing image falls back to sendMessage
+            fake_resp = MagicMock()
+            fake_resp.raise_for_status = MagicMock()
+            with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "123:ABC"}), patch.object(
+                tg.requests, "post", return_value=fake_resp
+            ) as post_mock:
+                self.assertTrue(tg.send_to_telegram("<b>Pump ON</b>", "nonexistent_pump.jpg", "-100123"))
+            self.assertTrue(post_mock.call_args[0][0].endswith("/bot123:ABC/sendMessage"))
+            self.assertEqual(post_mock.call_args[1]["json"]["chat_id"], "-100123")
+            self.assertEqual(post_mock.call_args[1]["json"]["parse_mode"], "HTML")
+
+            # Configured token + existing image sends via sendPhoto
+            tmp_img = tempfile.NamedTemporaryFile("wb", suffix=".jpg", delete=False)
+            tmp_img.write(b"fakejpg")
+            tmp_img.close()
+            try:
+                with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "123:ABC"}), patch.object(
+                    tg.requests, "post", return_value=fake_resp
+                ) as post_mock:
+                    self.assertTrue(tg.send_to_telegram("Pump Trip", tmp_img.name, "-100123"))
+                self.assertTrue(post_mock.call_args[0][0].endswith("/bot123:ABC/sendPhoto"))
+                self.assertEqual(post_mock.call_args[1]["data"]["chat_id"], "-100123")
+            finally:
+                os.unlink(tmp_img.name)
+        finally:
+            gvl.config = orig_cfg
+
 
 def tearDownModule():
     try:

@@ -16,7 +16,7 @@ import web_service as ws
 
 _TELEGRAM_DIR = os.path.join(os.path.dirname(__file__), "..", "telegram")
 if os.path.isdir(_TELEGRAM_DIR) and _TELEGRAM_DIR not in sys.path:
-    sys.path.append(_TELEGRAM_DIR)
+    sys.path.insert(0, _TELEGRAM_DIR)
 
 try:
     telegram_send_message = importlib.import_module("telegram_send_message")
