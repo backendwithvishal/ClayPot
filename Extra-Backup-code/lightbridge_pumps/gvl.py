@@ -1,6 +1,5 @@
 import json
 import pyads
-import json
 import os
 
 
@@ -29,12 +28,29 @@ PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 # Parent directory where config.json is located
 PARENT_DIR = os.path.dirname(PROJECT_DIR)
 
+def _resolve_config_path():
+    """Resolve config.json path from env override, parent directory, or project directory."""
+    env_path = os.environ.get("LIGHTBRIDGE_CONFIG_PATH")
+    if env_path:
+        return env_path
+
+    parent_cfg = os.path.join(PARENT_DIR, "config.json")
+    if os.path.isfile(parent_cfg):
+        return parent_cfg
+
+    local_cfg = os.path.join(PROJECT_DIR, "config.json")
+    if os.path.isfile(local_cfg):
+        return local_cfg
+
+    return parent_cfg
+
+
 # External config.json path
-CONFIG_JSON_PATH = os.path.join(PARENT_DIR, "config.json")
+CONFIG_JSON_PATH = _resolve_config_path()
 
 
 # Load configuration
-with open(CONFIG_JSON_PATH, "r") as file:
+with open(CONFIG_JSON_PATH, "r", encoding="utf-8") as file:
     config = json.load(file)
 
 

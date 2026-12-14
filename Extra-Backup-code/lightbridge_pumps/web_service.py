@@ -18,7 +18,7 @@ def get_zone_data():
     print('')
     data_json = {"client_id" : gvl.client_id,"location_id" : gvl.location_id,"zone_id" : gvl.zone_id}
     # sending post request 
-    r = requests.post(url = ZONE_DATA_URL, json = data_json,verify=False)
+    r = requests.post(url=ZONE_DATA_URL, json=data_json, verify=False, timeout=15)
     data = r.json()
 
     print("...reply recieved from AWS server")
@@ -62,7 +62,7 @@ def get_zone_data():
 def send_param_data(param_id,param_value):
     print(f'sending data to aws...({param_id},{param_value})')
     data_json = {"param_id" : param_id, "param_value" : param_value}
-    r = requests.post(url = PARAM_DATA_SEND_URL, json = data_json,headers={'Connection':'close'})
+    r = requests.post(url=PARAM_DATA_SEND_URL, json=data_json, headers={'Connection': 'close'}, timeout=10)
 
 def send_device_type_data(json):
     print(f'sending data for all devices of a paticular device type to aws...')
@@ -91,11 +91,13 @@ def sendMail(subject, body, recipients):
         "recipients": recipients
     }
     try:
-        response = requests.post(gvl.email_details["url"], json=data)
+        response = requests.post(gvl.email_details["url"], json=data, timeout=15)
         response.raise_for_status()  # Raise an error for bad HTTP status
         print("Email sent successfully.")
-    except requests.RequestException as e:
+        return True
+    except Exception as e:
         print(f"Error while sending email: {e}")
+        return False
 ##################################################
 # def sendMail(subject, body, recipients):
 #     data = {

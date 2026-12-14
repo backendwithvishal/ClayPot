@@ -1,53 +1,60 @@
+from contextlib import suppress
+import time
 import gvl
 import pyads
-import json
-import os
 
-import time
 for allcontroller in gvl.parameter_list[0]["controllers"]:
-    print("##",allcontroller['controller_net_id'])
-    # for controller in allcontroller:
-    #     print("=-=->",controller['controller_net_id'])
-plc_in = ''
-plc_out = ''
-print("==>",gvl.parameter_list[0]['controllers'][0]['controller_net_id'])
-print("-->",gvl.controller_port)
+    print("##", allcontroller["controller_net_id"])
+
+plc_in = ""
+plc_out = ""
+print("==>", gvl.parameter_list[0]["controllers"][0]["controller_net_id"])
+print("-->", gvl.controller_port)
+
+
 def check_controller_availability():
-    global plc_in
-    global plc_out
-    isControllerAvailable = False
-    while isControllerAvailable == False:
-        print(f"Trying to connect to lightbridge Pumps controller on {gvl.parameter_list[0]['controllers'][0]['controller_net_id']}, port:{gvl.controller_port}")
+    """Verify all configured Lightbridge PLC controllers are reachable without leaking ADS handles."""
+    is_controller_available = False
+    while not is_controller_available:
+        print(
+            f"Trying to connect to lightbridge Pumps controller on "
+            f"{gvl.parameter_list[0]['controllers'][0]['controller_net_id']}, port:{gvl.controller_port}"
+        )
+        all_available = True
         try:
-             for allcontroller in gvl.parameter_list[0]["controllers"]:
-                
-                plc_in = pyads.Connection(allcontroller["controller_net_id"], gvl.controller_port)
-                plc_out = pyads.Connection(allcontroller["controller_net_id"], gvl.controller_port)
-                plc_in.open()
-                plc_out.open()
-                isControllerAvailable = plc_in.read_by_name('GVL.controller_available', pyads.PLCTYPE_BOOL)
-                print(isControllerAvailable)
-        except:
-            print("...unable to connect to controller")
+            for controller in gvl.parameter_list[0]["controllers"]:
+                conn = None
+                try:
+                    conn = pyads.Connection(controller["controller_net_id"], gvl.controller_port)
+                    conn.open()
+                    available = bool(conn.read_by_name("GVL.controller_available", pyads.PLCTYPE_BOOL))
+                    print(available)
+                    if not available:
+                        all_available = False
+                finally:
+                    if conn is not None:
+                        with suppress(Exception):
+                            conn.close()
+
+            is_controller_available = all_available
+            if not is_controller_available:
+                print("...controller reported unavailable, retrying in 10s")
+                time.sleep(10)
+        except Exception as exc:
+            print(f"...unable to connect to controller: {exc}")
+            is_controller_available = False
             time.sleep(10)
-    
+
 
 def setLightingAuto(x):
-    plc_out.write_by_name('GVL.lightingOctopusAuto', x, pyads.PLCTYPE_BOOL)
+    plc_out.write_by_name("GVL.lightingOctopusAuto", x, pyads.PLCTYPE_BOOL)
+
 
 def startLightGroup(num):
-    plc_out.write_by_name('GVL.light_group_' + str(num) + '_command', False, pyads.PLCTYPE_BOOL)
+    plc_out.write_by_name("GVL.light_group_" + str(num) + "_command", False, pyads.PLCTYPE_BOOL)
     print("starting Light group " + str(num))
 
+
 def stopLightGroup(num):
-    plc_out.write_by_name('GVL.light_group_' + str(num) + '_command', True, pyads.PLCTYPE_BOOL)
+    plc_out.write_by_name("GVL.light_group_" + str(num) + "_command", True, pyads.PLCTYPE_BOOL)
     print("stopping Light Group " + str(num))
-
-# def toggle_fan(x):
-
-#     # global fan_status
-
-#     if x != gvl.fan_status:
-#         plc_out.write_by_name('GVL.output_fan', x, pyads.PLCTYPE_BOOL)
-#         print("Sending command to fan:{}".format({x}))
-#         gvl.fan_status = x
