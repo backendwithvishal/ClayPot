@@ -1,0 +1,35 @@
+{
+  "mqtt": {
+    "server_url": "k0779d26.ala.asia-southeast1.emqxsl.com",
+    "user": "centaurus_octopus",
+    "pass": "#cent@uru$_0ct0pus#",
+    "port": 8883,
+    "ssl_port": 8883,
+    "websockets_port": 8084
+  },
+  "database": {
+    "host": "claypot-db-instance.ci3ywfy1btrn.ap-south-1.rds.amazonaws.com",
+    "user": "claypot_db_user",
+    "password": "Claypot#2202$",
+    "database": "bellona_db"
+  },
+  "local_database": {
+    "enabled": false,
+    "host": "localhost",
+    "user": "root",
+    "password": "root",
+    "database": "local_bellona_db"
+  },
+  "plc": {
+    "port": 851,
+    "sender_ams_net_id": "",
+    "route_username": "",
+    "route_password": "",
+    "routes": {
+      "5.103.234.244.1.1": "",
+      "5.132.94.203.1.1": "",
+      "5.140.131.40.1.1": "",
+      "5.103.234.128.1.1": ""
+    }
+  }
+}

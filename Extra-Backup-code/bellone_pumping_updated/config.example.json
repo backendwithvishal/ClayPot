@@ -1,0 +1,35 @@
+{
+  "mqtt": {
+    "server_url": "your-mqtt-broker-host",
+    "user": "your-mqtt-username",
+    "pass": "your-mqtt-password",
+    "port": 8883,
+    "ssl_port": 8883,
+    "websockets_port": 8084
+  },
+  "database": {
+    "host": "your-rds-host",
+    "user": "your-db-user",
+    "password": "your-db-password",
+    "database": "bellona_db"
+  },
+  "local_database": {
+    "enabled": false,
+    "host": "localhost",
+    "user": "root",
+    "password": "root",
+    "database": "local_bellona_db"
+  },
+  "plc": {
+    "port": 851,
+    "sender_ams_net_id": "10.0.0.10.1.1",
+    "route_username": "Administrator",
+    "route_password": "your-plc-password",
+    "routes": {
+      "5.103.234.244.1.1": "10.x.x.x",
+      "5.132.94.203.1.1": "10.x.x.x",
+      "5.140.131.40.1.1": "10.x.x.x",
+      "5.103.234.128.1.1": "10.x.x.x"
+    }
+  }
+}
