@@ -6,6 +6,7 @@ import tempfile
 import types
 import unittest
 from datetime import datetime
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 # Import real runtime packages when available; fall back to stubs only if unavailable
@@ -13,7 +14,7 @@ from unittest.mock import MagicMock, patch
 try:
     import pyads  # noqa: F401
 except (ImportError, OSError):
-    pyads_stub = types.ModuleType("pyads")
+    pyads_stub: Any = types.ModuleType("pyads")
     pyads_stub.PLCTYPE_BOOL = "BOOL"
     pyads_stub.PLCTYPE_INT = "INT"
     pyads_stub.PLCTYPE_DINT = "DINT"
@@ -25,8 +26,8 @@ except (ImportError, OSError):
 try:
     import mysql.connector  # noqa: F401
 except ImportError:
-    mysql_pkg = types.ModuleType("mysql")
-    mysql_conn_mod = types.ModuleType("mysql.connector")
+    mysql_pkg: Any = types.ModuleType("mysql")
+    mysql_conn_mod: Any = types.ModuleType("mysql.connector")
 
     class _MockMySQLError(Exception):
         def __init__(self, msg="", errno=None):
@@ -42,9 +43,9 @@ except ImportError:
 try:
     import paho.mqtt.client  # noqa: F401
 except ImportError:
-    paho_pkg = types.ModuleType("paho")
-    paho_mqtt_pkg = types.ModuleType("paho.mqtt")
-    paho_client_mod = types.ModuleType("paho.mqtt.client")
+    paho_pkg: Any = types.ModuleType("paho")
+    paho_mqtt_pkg: Any = types.ModuleType("paho.mqtt")
+    paho_client_mod: Any = types.ModuleType("paho.mqtt.client")
 
     class _MockCallbackVersion:
         VERSION1 = 1
