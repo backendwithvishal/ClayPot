@@ -230,12 +230,12 @@ def send_error_alert(item, param, start_time, error_code=0):
     )
     _send_telegram_safe(telegram_message)
 
+    alert_message = f"{device_name} - Error Code {error_code}: {description}. Error persisted for {elapsed:.1f} seconds."
+    _safe_db_call(db.insert_pump_trip_alert, alert_message, 1)
     try:
-        alert_message = f"{device_name} - Error Code {error_code}: {description}. Error persisted for {elapsed:.1f} seconds."
-        db.insert_pump_trip_alert(alert_message, 1)
         mqtt.publish(BELLONE_ALERT_MQTT_TOPIC, "new-alert-notification")
     except Exception as e:
-        print(f"❌ Failed to insert error alert to DB: {e}")
+        print(f"❌ Failed to publish error alert to MQTT: {e}")
 
 
 def get_active_error_for_pump(item_id):
@@ -272,13 +272,15 @@ def send_resolution_notification(item, param, start_time, current_time):
         )
         _send_telegram_safe(telegram_message)
 
+        _safe_db_call(
+            db.insert_pump_trip_alert,
+            f"{device_name} - {error_variable} error resolved after {elapsed:.1f} seconds",
+            3,
+        )
         try:
-            db.insert_pump_trip_alert(
-                f"{device_name} - {error_variable} error resolved after {elapsed:.1f} seconds", 3
-            )
             mqtt.publish(BELLONE_ALERT_MQTT_TOPIC, "new-alert-notification")
         except Exception as e:
-            print(f"❌ Failed to insert error resolution to DB: {e}")
+            print(f"❌ Failed to publish error resolution to MQTT: {e}")
 
 
 def _handle_tank_error_param(item, param, x, error_kind, formatted_time, formatted_hr_min):
@@ -302,7 +304,10 @@ def _handle_tank_error_param(item, param, x, error_kind, formatted_time, formatt
 
     if x:
         _safe_db_call(db.insert_pump_trip_alert, f"{item['name']} communication lost", 1)
-        mqtt.publish(BELLONE_ALERT_MQTT_TOPIC, "new-alert-notification")
+        try:
+            mqtt.publish(BELLONE_ALERT_MQTT_TOPIC, "new-alert-notification")
+        except Exception as e:
+            print(f"❌ Failed to publish tank error alert to MQTT: {e}")
 
         if error_kind == "data_error":
             subject = "Pump Automation System Error(Sensor)"
@@ -330,8 +335,11 @@ def _handle_tank_error_param(item, param, x, error_kind, formatted_time, formatt
                 f"\n\n<i>* This is an automated AI message by Octopus @ {formatted_time} *</i>"
             )
 
-        email_body = _build_email_html("Pump communication status", body_html)
-        ws.sendMail(subject, email_body, BELLONE_ADMIN_RECIPIENTS)
+        try:
+            email_body = _build_email_html("Pump communication status", body_html)
+            ws.sendMail(subject, email_body, BELLONE_ADMIN_RECIPIENTS)
+        except Exception as e:
+            print(f"❌ Failed to send tank error email: {e}")
         _send_telegram_safe(telegram_message)
 
     param["lastValue"] = x
@@ -371,10 +379,16 @@ def _handle_trip_status(item, param, x, formatted_time, formatted_hr_min):
             r_status_body += f" which had tripped before has been reverted to normal status @ {formatted_hr_min} "
             _safe_db_call(db.insert_pump_trip_alert, f"{item['name']} trip status has been reset", 3)
 
-        mqtt.publish(BELLONE_ALERT_MQTT_TOPIC, "new-alert-notification")
+        try:
+            mqtt.publish(BELLONE_ALERT_MQTT_TOPIC, "new-alert-notification")
+        except Exception as e:
+            print(f"❌ Failed to publish trip status alert to MQTT: {e}")
         dynamic_content = f"{item['name']} {r_status_body} on {formatted_time}"
-        email_body = _build_email_html("Pump  trip alert", dynamic_content)
-        ws.sendMail(subject, email_body, BELLONE_TRIP_RECIPIENTS)
+        try:
+            email_body = _build_email_html("Pump  trip alert", dynamic_content)
+            ws.sendMail(subject, email_body, BELLONE_TRIP_RECIPIENTS)
+        except Exception as e:
+            print(f"❌ Failed to send trip status email: {e}")
 
         telegram_message = (
             f"{dynamic_content}"
@@ -407,7 +421,10 @@ def _handle_actual_status(item, param, x, formatted_time, plc_overhead, plc_unde
                 dynamic_content = f"{item['name']} {state_word}"
                 email_body = _build_email_html("Fire Pump Status Alert", dynamic_content)
                 subject = f"Bellona Fire Pump Alert - {item['name']} {state_word}"
-                ws.sendMail(subject, email_body, BELLONE_TRIP_RECIPIENTS)
+                try:
+                    ws.sendMail(subject, email_body, BELLONE_TRIP_RECIPIENTS)
+                except Exception as e:
+                    print(f"❌ Failed to send fire pump email: {e}")
                 param[flag_key] = True
                 param[other_flag_key] = False
 
@@ -479,8 +496,11 @@ def _process_one_cycle(current_time=None):
                 "Octopus pump automation system has encountered a PLC error."
                 "<br> please contact claypot personnel to investigate the issue."
             )
-            email_body = _build_email_html("Pump communication status", body_html)
-            ws.sendMail(subject, email_body, BELLONE_ADMIN_RECIPIENTS)
+            try:
+                email_body = _build_email_html("Pump communication status", body_html)
+                ws.sendMail(subject, email_body, BELLONE_ADMIN_RECIPIENTS)
+            except Exception as e:
+                print(f"❌ Failed to send PLC connection lost email: {e}")
 
             telegram_message = (
                 "Octopus pump automation system has encountered a PLC connection error."
@@ -604,7 +624,10 @@ def _process_one_cycle(current_time=None):
                                 _safe_db_call(
                                     db.insert_pump_trip_alert, f"{item_table_data['name']} switched OFF", 3
                                 )
-                            mqtt.publish(BELLONE_ALERT_MQTT_TOPIC, "new-alert-notification")
+                            try:
+                                mqtt.publish(BELLONE_ALERT_MQTT_TOPIC, "new-alert-notification")
+                            except Exception as e:
+                                print(f"❌ Failed to publish pump status alert to MQTT: {e}")
 
                 finally:
                     if plcObj is not None:
@@ -623,31 +646,37 @@ def _process_one_cycle(current_time=None):
         # Centaurus 10-minute batch DB write (cloud-only; local DB sync commented out)
         if dt.minute % 10 == 0:
             if not dbWritten:
-                # db.transfer_and_delete_data(
-                #     db.local_conn_params, db.cloud_conn_params, db.local_table, db.cloud_table
-                # )
-                # db.transfer_diesel_data()
+                try:
+                    # db.transfer_and_delete_data(
+                    #     db.local_conn_params, db.cloud_conn_params, db.local_table, db.cloud_table
+                    # )
+                    # db.transfer_diesel_data()
 
-                all_pumps: list[dict[str, Any]] = []
-                diesel_pump_data: Optional[dict[str, Any]] = None
-                for pump in mqtt_obj["items"]:
-                    if pump.get("item_id") == "dieselPumpFuel":
-                        diesel_pump_data = pump
-                    else:
-                        all_pumps.append(pump)
+                    all_pumps: list[dict[str, Any]] = []
+                    diesel_pump_data: Optional[dict[str, Any]] = None
+                    for pump in mqtt_obj["items"]:
+                        if pump.get("item_id") == "dieselPumpFuel":
+                            diesel_pump_data = pump
+                        else:
+                            all_pumps.append(pump)
 
-                if all_pumps or diesel_pump_data is not None:
-                    _safe_db_call(db.insert_pump_records_batch, all_pumps, diesel_pump_data)
-
-                dbWritten = True
-                _safe_db_call(db.close_connections)
+                    if all_pumps or diesel_pump_data is not None:
+                        _safe_db_call(db.insert_pump_records_batch, all_pumps, diesel_pump_data)
+                except Exception as db_exc:
+                    print(f"❌ 10-minute batch DB sync failed (continuing): {db_exc}")
+                finally:
+                    dbWritten = True
+                    _safe_db_call(db.close_connections)
         else:
             dbWritten = False
 
         if gvl.sendMqttData:
-            print("sending one mqtt data")
-            mqtt.publish(device_type["mqtt_topic"], json.dumps(gvl.data_sendable_from_gvl))
-            gvl.sendMqttData = False
+            try:
+                print("sending one mqtt data")
+                mqtt.publish(device_type["mqtt_topic"], json.dumps(gvl.data_sendable_from_gvl))
+                gvl.sendMqttData = False
+            except Exception as mqtt_exc:
+                print(f"❌ Failed to publish MQTT payload (continuing): {mqtt_exc}")
 
 
 def data_retrieval_repeater():
@@ -666,7 +695,7 @@ if __name__ == "__main__":
     gvl.validate_config()
     plc.configure_cloud_ads_routes()
     plc.check_controller_availability()
-    db.ensure_cloud_tables()
+    _safe_db_call(db.ensure_cloud_tables)
     mqtt.connect()
     try:
         data_retrieval_repeater()

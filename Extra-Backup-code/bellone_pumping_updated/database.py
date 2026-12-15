@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from contextlib import suppress
 from datetime import datetime
@@ -77,6 +78,81 @@ _socket_timeouts_supported = True
 _DB_COOLDOWN_SECONDS = 30
 _db_retry_after = 0.0
 
+# Hard wall-clock cap for any DB call (protects even when mysql-connector lacks read/write timeouts)
+_DB_OPERATION_TIMEOUT = 25.0
+_DB_CLOSE_TIMEOUT = 3.0
+_DB_MAX_INFLIGHT_WORKERS = 2
+_db_state_lock = threading.Lock()
+_db_worker_semaphore = threading.BoundedSemaphore(_DB_MAX_INFLIGHT_WORKERS)
+
+
+def _apply_socket_timeout(conn: Any, timeout: float = 30.0) -> None:
+    """Best-effort socket timeout fallback when connector lacks read/write_timeout kwargs."""
+    try:
+        mysql_sock = getattr(conn, "_socket", None)
+        raw_sock = getattr(mysql_sock, "sock", None)
+        if raw_sock is not None and hasattr(raw_sock, "settimeout"):
+            raw_sock.settimeout(timeout)
+    except Exception:
+        pass
+
+
+def _mark_db_cooldown() -> None:
+    """Enter DB cooldown and detach any hung reusable cloud connection."""
+    global _db_retry_after, _cloud_connection
+    with _db_state_lock:
+        _db_retry_after = time.monotonic() + _DB_COOLDOWN_SECONDS
+        _cloud_connection = None
+
+
+def _run_db_with_timeout(
+    op_name: str,
+    func: Any,
+    *args: Any,
+    timeout: float | None = None,
+    default: Any = None,
+    trigger_cooldown_on_timeout: bool = True,
+    **kwargs: Any,
+) -> Any:
+    """Run a DB operation with a hard wall-clock timeout so an overloaded DB cannot freeze the loop."""
+    if timeout is None:
+        timeout = _DB_OPERATION_TIMEOUT
+    if not _db_worker_semaphore.acquire(blocking=False):
+        print(f"⚠️ Database overloaded (active DB workers busy); skipping {op_name}")
+        return default
+
+    result_box: dict[str, Any] = {"value": default}
+
+    def _worker() -> None:
+        try:
+            result_box["value"] = func(*args, **kwargs)
+        except Exception as exc:
+            print(f"❌ Database operation '{op_name}' failed (continuing): {exc}")
+            result_box["value"] = default
+        finally:
+            _db_worker_semaphore.release()
+
+    worker = threading.Thread(
+        target=_worker,
+        name=f"db-{op_name}",
+        daemon=True,
+    )
+    try:
+        worker.start()
+    except Exception as exc:
+        _db_worker_semaphore.release()
+        print(f"❌ Could not start DB worker for '{op_name}' (continuing): {exc}")
+        return default
+
+    worker.join(timeout=timeout)
+    if worker.is_alive():
+        print(f"⏳ Database operation '{op_name}' timed out after {timeout:.0f}s (continuing without blocking)")
+        if trigger_cooldown_on_timeout:
+            _mark_db_cooldown()
+        return default
+
+    return result_box["value"]
+
 
 def _connect_once(kwargs):
     """Single connect call; drops read/write timeouts if the installed connector rejects them."""
@@ -85,21 +161,26 @@ def _connect_once(kwargs):
     if not _socket_timeouts_supported:
         params = {k: v for k, v in kwargs.items() if k not in _OPTIONAL_TIMEOUT_KEYS}
     try:
-        return mysql.connector.connect(**params)
+        conn = mysql.connector.connect(**params)
     except AttributeError as exc:
         # Older connector versions raise AttributeError("Unsupported argument '<name>'")
         if "Unsupported argument" in str(exc) and any(k in params for k in _OPTIONAL_TIMEOUT_KEYS):
             _socket_timeouts_supported = False
             print(f"⚠️ MySQL connector does not support read/write timeouts ({exc}); continuing without them")
             params = {k: v for k, v in params.items() if k not in _OPTIONAL_TIMEOUT_KEYS}
-            return mysql.connector.connect(**params)
-        raise
+            conn = mysql.connector.connect(**params)
+        else:
+            raise
+    if not _socket_timeouts_supported:
+        _apply_socket_timeout(conn, float(kwargs.get("read_timeout") or 30))
+    return conn
 
 
 def connect_with_retry(max_retries=3, wait_time=2, **kwargs):
     """Attempt to connect to MySQL with exponential backoff on transient/1040 errors."""
     global _db_retry_after
-    remaining = _db_retry_after - time.monotonic()
+    with _db_state_lock:
+        remaining = _db_retry_after - time.monotonic()
     if remaining > 0:
         raise ConnectionError(
             f"⏳ Database recently unreachable; skipping connection attempt for another {remaining:.0f}s"
@@ -110,7 +191,8 @@ def connect_with_retry(max_retries=3, wait_time=2, **kwargs):
     for attempt in range(max_retries):
         try:
             conn = _connect_once(kwargs)
-            _db_retry_after = 0.0
+            with _db_state_lock:
+                _db_retry_after = 0.0
             return conn
         except Error as err:
             last_err = err
@@ -126,7 +208,8 @@ def connect_with_retry(max_retries=3, wait_time=2, **kwargs):
             time.sleep(delay)
             delay *= 2
 
-    _db_retry_after = time.monotonic() + _DB_COOLDOWN_SECONDS
+    with _db_state_lock:
+        _db_retry_after = time.monotonic() + _DB_COOLDOWN_SECONDS
     raise ConnectionError(
         f"❌ Could not establish database connection after {max_retries} retries: {last_err}"
     )
@@ -174,16 +257,23 @@ def _is_connection_alive(conn):
 def get_cloud_connection():
     """Get or create reusable cloud database connection."""
     global _cloud_connection
-    if _is_connection_alive(_cloud_connection):
-        return _cloud_connection
+    with _db_state_lock:
+        existing_conn = _cloud_connection
+
+    if _is_connection_alive(existing_conn):
+        return existing_conn
 
     try:
-        _cloud_connection = connect_with_retry(**cloud_conn_params)
+        new_conn = connect_with_retry(**cloud_conn_params)
+        with _db_state_lock:
+            _cloud_connection = new_conn
         print("✅ Created new cloud connection")
-        return _cloud_connection
+        return new_conn
     except Exception as e:
         print(f"❌ Failed to get cloud connection: {e}")
-        _cloud_connection = None
+        with _db_state_lock:
+            if _cloud_connection is existing_conn:
+                _cloud_connection = None
         return None
 
 
@@ -205,7 +295,7 @@ def get_cloud_connection():
 #         return None
 
 
-def ensure_cloud_tables():
+def _ensure_cloud_tables_impl():
     """Ensure required Bellona cloud tables exist (idempotent; safe if user lacks DDL rights)."""
     conn = None
     cursor = None
@@ -262,19 +352,48 @@ def ensure_cloud_tables():
         return True
     except Exception as e:
         print(f"⚠️ Skipping cloud table verification: {e}")
+        _safe_rollback(conn)
         return False
     finally:
         _safe_close_cursor(cursor)
 
 
+def ensure_cloud_tables():
+    """Verify cloud tables with timeout protection so startup never hangs on overloaded DB."""
+    try:
+        return bool(
+            _run_db_with_timeout(
+                "ensure_cloud_tables",
+                _ensure_cloud_tables_impl,
+                default=False,
+            )
+        )
+    except Exception as e:
+        print(f"⚠️ Skipping cloud table verification (continuing): {e}")
+        return False
+
+
 def close_connections():
-    """Close cached cloud database connection."""
+    """Close cached cloud database connection without blocking on hung sockets."""
     global _cloud_connection  # , _local_connection
 
-    cloud_conn, _cloud_connection = _cloud_connection, None
+    with _db_state_lock:
+        cloud_conn, _cloud_connection = _cloud_connection, None
     # local_conn, _local_connection = _local_connection, None
 
-    _safe_close_connection(cloud_conn, "cloud")
+    if cloud_conn is None:
+        return
+    try:
+        closer = threading.Thread(
+            target=_safe_close_connection,
+            args=(cloud_conn, "cloud"),
+            name="db-close",
+            daemon=True,
+        )
+        closer.start()
+        closer.join(timeout=_DB_CLOSE_TIMEOUT)
+    except Exception:
+        pass
     # _safe_close_connection(local_conn, "local")
 
 
@@ -373,13 +492,13 @@ def _split_pump_and_diesel(pump_list, diesel_pump_data=None):
     return water_pumps, detected_diesel
 
 
-def insert_pump_records_batch(pump_list, diesel_pump_data=None):
+def _insert_pump_records_batch_impl(pump_list, diesel_pump_data=None):
     """Insert multiple pump records using a single cloud database connection."""
     try:
         water_pumps, diesel_data = _split_pump_and_diesel(pump_list, diesel_pump_data)
         print(f"Inserting {len(water_pumps)} pump records to database")
 
-        cloud_success = insert_pump_batch_to_cloud(water_pumps, diesel_data)
+        cloud_success = _insert_pump_batch_to_cloud_impl(water_pumps, diesel_data)
         if not cloud_success:
             print("⚠️ Cloud insert failed (local database disabled)")
             # insert_pump_batch_to_local(water_pumps, diesel_data)
@@ -387,8 +506,23 @@ def insert_pump_records_batch(pump_list, diesel_pump_data=None):
         print(f"❌ Unexpected error in pump records batch insert (continuing): {e}")
 
 
-def insert_pump_batch_to_cloud(pump_list, diesel_pump_data=None):
+def insert_pump_records_batch(pump_list, diesel_pump_data=None):
+    """Insert multiple pump records with timeout and exception protection."""
+    try:
+        _run_db_with_timeout(
+            "insert_pump_records_batch",
+            _insert_pump_records_batch_impl,
+            pump_list,
+            diesel_pump_data,
+            default=None,
+        )
+    except Exception as e:
+        print(f"❌ Unexpected error in pump records batch insert (continuing): {e}")
+
+
+def _insert_pump_batch_to_cloud_impl(pump_list, diesel_pump_data=None):
     """Insert batch of pump records (and optional diesel fuel) to Bellone cloud DB."""
+    global _cloud_connection
     water_pumps, diesel_data = _split_pump_and_diesel(pump_list, diesel_pump_data)
     connection = None
     cursor = None
@@ -431,13 +565,17 @@ def insert_pump_batch_to_cloud(pump_list, diesel_pump_data=None):
                     _safe_rollback(connection)
 
                     if not _is_connection_alive(connection):
-                        global _cloud_connection
-                        _cloud_connection = None
+                        with _db_state_lock:
+                            if _cloud_connection is connection:
+                                _cloud_connection = None
                         reconnected = get_cloud_connection()
                         if reconnected:
                             connection = reconnected
                             _safe_close_cursor(cursor)
                             cursor = connection.cursor()
+                        else:
+                            print("⚠️ Cloud DB unavailable after batch error; skipping remaining inserts for this cycle")
+                            return False
 
                     print("⚠️ Attempting individual cloud inserts...")
                     failed_pumps = []
@@ -449,9 +587,16 @@ def insert_pump_batch_to_cloud(pump_list, diesel_pump_data=None):
                             print(f"❌ Failed to insert record {val[0]}: {row_err}")
                             _safe_rollback(connection)
                             failed_pumps.append(pump_obj)
+                            if not _is_connection_alive(connection):
+                                with _db_state_lock:
+                                    if _cloud_connection is connection:
+                                        _cloud_connection = None
+                                print("⚠️ Cloud DB connection lost during individual inserts; skipping remaining rows")
+                                break
 
                     if failed_pumps:
                         print(f"⚠️ {len(failed_pumps)} pump records failed to insert to cloud DB")
+                        overall_success = False
                         # insert_pump_batch_to_local(failed_pumps, None)
             elif water_pumps:
                 print("⚠️ No valid water pump records to insert to cloud")
@@ -471,6 +616,7 @@ def insert_pump_batch_to_cloud(pump_list, diesel_pump_data=None):
                 except Exception as diesel_err:
                     print(f"❌ Error inserting diesel fuel level to cloud: {diesel_err}")
                     _safe_rollback(connection)
+                    overall_success = False
                     # local_insert_diesel_fuel_level(fuel_level)
 
         return overall_success
@@ -481,6 +627,23 @@ def insert_pump_batch_to_cloud(pump_list, diesel_pump_data=None):
         return False
     finally:
         _safe_close_cursor(cursor)
+
+
+def insert_pump_batch_to_cloud(pump_list, diesel_pump_data=None):
+    """Insert batch of pump records to Bellone cloud DB with timeout and exception protection."""
+    try:
+        return bool(
+            _run_db_with_timeout(
+                "insert_pump_batch_to_cloud",
+                _insert_pump_batch_to_cloud_impl,
+                pump_list,
+                diesel_pump_data,
+                default=False,
+            )
+        )
+    except Exception as e:
+        print(f"❌ Error in cloud batch insert (continuing): {e}")
+        return False
 
 
 # def insert_pump_batch_to_local(pump_list, diesel_pump_data=None):
@@ -565,7 +728,7 @@ def insert_record(data):
 #     insert_pump_batch_to_local([data])
 
 
-def insert_blu_ticket_record(alert_id, blu_ticket_id):
+def _insert_blu_ticket_record_impl(alert_id, blu_ticket_id):
     """Insert Blu App ticket reference into bellona_blu_app_ticket_record."""
     mydb, mycursor = None, None
     try:
@@ -579,16 +742,35 @@ def insert_blu_ticket_record(alert_id, blu_ticket_id):
         return True
     except Error as e:
         print(f"❌ Error inserting Blu ticket record: {e}")
+        _safe_rollback(mydb)
         return False
     except Exception as e:
         print(f"❌ Unexpected error inserting Blu ticket record: {e}")
+        _safe_rollback(mydb)
         return False
     finally:
         _safe_close_cursor(mycursor)
         _safe_close_connection(mydb)
 
 
-def get_previous_em_records():
+def insert_blu_ticket_record(alert_id, blu_ticket_id):
+    """Insert Blu App ticket reference with timeout and exception protection."""
+    try:
+        return bool(
+            _run_db_with_timeout(
+                "insert_blu_ticket_record",
+                _insert_blu_ticket_record_impl,
+                alert_id,
+                blu_ticket_id,
+                default=False,
+            )
+        )
+    except Exception as e:
+        print(f"❌ Unexpected error inserting Blu ticket record (continuing): {e}")
+        return False
+
+
+def _get_previous_em_records_impl():
     """Retrieve last positive kWh readings for meters em5, em6, em8."""
     mydb, mycursor = None, None
     try:
@@ -610,6 +792,19 @@ def get_previous_em_records():
     finally:
         _safe_close_cursor(mycursor)
         _safe_close_connection(mydb)
+
+
+def get_previous_em_records():
+    """Retrieve last positive kWh readings with timeout and exception protection."""
+    try:
+        return _run_db_with_timeout(
+            "get_previous_em_records",
+            _get_previous_em_records_impl,
+            default=[0, 0, 0],
+        )
+    except Exception as e:
+        print(f"Error retrieving EM records (continuing): {e}")
+        return [0, 0, 0]
 
 
 # def transfer_and_delete_data(local_params, cloud_params, local_tbl, cloud_tbl):
@@ -669,7 +864,7 @@ def get_previous_em_records():
 #         _safe_close_connection(cloud_conn)
 
 
-def insert_pump_trip_alert(msg, level):
+def _insert_pump_trip_alert_impl(msg, level):
     """Insert an alert record into bellona_alerts."""
     mydb, mycursor = None, None
     try:
@@ -685,13 +880,29 @@ def insert_pump_trip_alert(msg, level):
         return alert_id
     except Exception as e:
         print(f"❌ Error inserting pump trip alert: {e}")
+        _safe_rollback(mydb)
         return None
     finally:
         _safe_close_cursor(mycursor)
         _safe_close_connection(mydb)
 
 
-def insert_diesel_fuel_level(fuel_level):
+def insert_pump_trip_alert(msg, level):
+    """Insert an alert record with timeout and exception protection."""
+    try:
+        return _run_db_with_timeout(
+            "insert_pump_trip_alert",
+            _insert_pump_trip_alert_impl,
+            msg,
+            level,
+            default=None,
+        )
+    except Exception as e:
+        print(f"❌ Error inserting pump trip alert (continuing): {e}")
+        return None
+
+
+def _insert_diesel_fuel_level_impl(fuel_level):
     """Insert diesel pump fuel level into bellona_DieselPump_storage."""
     mydb, mycursor = None, None
     try:
@@ -710,10 +921,24 @@ def insert_diesel_fuel_level(fuel_level):
         print(f"✅ Diesel fuel level {fuel_level}% inserted at {current_time}")
     except Exception as e:
         print(f"❌ Error inserting diesel fuel level: {e}")
+        _safe_rollback(mydb)
         # local_insert_diesel_fuel_level(fuel_level)
     finally:
         _safe_close_cursor(mycursor)
         _safe_close_connection(mydb)
+
+
+def insert_diesel_fuel_level(fuel_level):
+    """Insert diesel pump fuel level with timeout and exception protection."""
+    try:
+        _run_db_with_timeout(
+            "insert_diesel_fuel_level",
+            _insert_diesel_fuel_level_impl,
+            fuel_level,
+            default=None,
+        )
+    except Exception as e:
+        print(f"❌ Error inserting diesel fuel level (continuing): {e}")
 
 
 # def local_insert_diesel_fuel_level(fuel_level):

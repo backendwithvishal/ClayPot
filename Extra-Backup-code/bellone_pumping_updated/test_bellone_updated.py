@@ -558,6 +558,109 @@ class TestBelloneUpdated(unittest.TestCase):
             {"5.103.234.244.1.1", "5.132.94.203.1.1", "5.140.131.40.1.1", "5.103.234.128.1.1"},
         )
 
+    def test_db_overload_timeout_cooldown_and_cycle_resilience(self):
+        import threading
+        import time
+
+        # 1. Hung DB call times out cleanly, triggers cooldown, and does not block caller
+        release_event = threading.Event()
+
+        def hung_execute(*_args, **_kwargs):
+            release_event.wait(timeout=2.0)
+
+        hung_conn = FakeConn()
+        hung_conn.cursor_obj.executemany = hung_execute
+
+        old_timeout = db._DB_OPERATION_TIMEOUT
+        old_retry_after = db._db_retry_after
+        old_supported = db._socket_timeouts_supported
+        try:
+            db._DB_OPERATION_TIMEOUT = 0.05
+            db._db_retry_after = 0.0
+            with patch.object(db, "get_cloud_connection", return_value=hung_conn):
+                start = time.monotonic()
+                db.insert_pump_records_batch(
+                    [
+                        {
+                            "item_id": "domesticPump1",
+                            "item_name": "Domestic Pump 1",
+                            "parameters": {"RunStatus": True, "TripStatus": False, "DPStatus": True, "ActualStatus": True},
+                        }
+                    ]
+                )
+                elapsed = time.monotonic() - start
+            self.assertLess(elapsed, 0.5)
+            self.assertGreater(db._db_retry_after, time.monotonic())
+        finally:
+            release_event.set()
+            time.sleep(0.05)
+            db._DB_OPERATION_TIMEOUT = old_timeout
+            db._db_retry_after = old_retry_after
+
+        # 2. Unsupported read/write_timeout fallback still applies raw socket timeout
+        raw_sock = MagicMock()
+        fake_mysql_conn = MagicMock()
+        fake_mysql_conn._socket = MagicMock(sock=raw_sock)
+        call_kwargs = []
+
+        def mock_connect(**kwargs):
+            call_kwargs.append(kwargs)
+            if "read_timeout" in kwargs:
+                raise AttributeError("Unsupported argument 'read_timeout'")
+            return fake_mysql_conn
+
+        try:
+            db._socket_timeouts_supported = True
+            with patch.object(db.mysql.connector, "connect", side_effect=mock_connect):
+                conn = db._connect_once({"host": "h", "read_timeout": 15, "write_timeout": 15})
+            self.assertIs(conn, fake_mysql_conn)
+            self.assertFalse(db._socket_timeouts_supported)
+            raw_sock.settimeout.assert_called_once_with(15.0)
+        finally:
+            db._socket_timeouts_supported = old_supported
+
+        # 3. Dead connection after batch failure skips individual row loop instead of hammering dead DB
+        dead_conn = FakeConn()
+        dead_conn.cursor_obj.executemany = MagicMock(side_effect=Exception("2013 Lost connection"))
+        dead_conn.cursor_obj.execute = MagicMock()
+        dead_conn._connected = False
+        with patch.object(db, "get_cloud_connection", side_effect=[dead_conn, None]):
+            ok = db.insert_pump_batch_to_cloud(
+                [
+                    {
+                        "item_id": "domesticPump1",
+                        "item_name": "Domestic Pump 1",
+                        "parameters": {"RunStatus": True, "TripStatus": False, "DPStatus": True, "ActualStatus": True},
+                    }
+                ]
+            )
+        self.assertFalse(ok)
+        dead_conn.cursor_obj.execute.assert_not_called()
+
+        # 4. _process_one_cycle continues, marks dbWritten=True, and publishes MQTT even when DB raises
+        def fake_read(var_name, dtype):
+            if "fuelLevel" in var_name:
+                return 55.0
+            if dtype in ("INT", "DINT"):
+                return 70
+            return False
+
+        fake_plc = MagicMock()
+        fake_plc.read_by_name.side_effect = fake_read
+        orig_params = gvl.parameter_list
+        gvl.parameter_list = copy.deepcopy(orig_params)
+        try:
+            with patch("pyads.Connection", return_value=fake_plc), patch.object(
+                db, "insert_pump_records_batch", side_effect=RuntimeError("DB overloaded")
+            ), patch.object(db, "close_connections", side_effect=RuntimeError("close failed")), patch.object(
+                mqtt_service, "publish"
+            ) as mqtt_pub:
+                main._process_one_cycle(datetime(2026, 12, 12, 10, 20, 0))
+            self.assertTrue(main.dbWritten)
+            mqtt_pub.assert_called_once()
+        finally:
+            gvl.parameter_list = orig_params
+
 
 def tearDownModule():
     try:
